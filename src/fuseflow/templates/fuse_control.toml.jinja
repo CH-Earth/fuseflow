@@ -1,0 +1,47 @@
+# FUSE2 control file for {{ name }} (model {{ model }})
+
+[filepaths]
+settings_dir = "{{ paths.settings }}"
+input_dir = "{{ paths.input }}"
+output_dir = "{{ paths.output }}"
+
+[input]
+hydromet_suffix = "_input.nc"
+elevbands_suffix = "_elev_bands.nc"
+
+[model]
+constraints_file = "fuse_zConstraints_snow.txt"
+numerics_file = "fuse_zNumerix.txt"
+decisions_file = "fuse_zDecisions/fuse_zDecisions_{{ model }}.txt"
+
+[forcing_coords]
+time = "time"
+latitude = "latitude"
+longitude = "longitude"
+
+[hydromet_vars]
+precip = "pr"
+temp = "temp"
+pet = "pet"
+qobs = "q_obs"
+
+[output]
+model_id = "{{ model }}"
+variables = {{ variables_toml }}
+
+[run_periods]
+date_start_sim = "{{ dates.start_date }}"
+date_end_sim = "{{ dates.end_date }}"
+date_start_eval = "{{ dates.start_evaluation }}"
+date_end_eval = "{{ dates.end_evaluation }}"
+numtim_sub_str = "-9999"
+
+[calibration]
+metric = "{{ metric }}"
+transfo = "{{ transfo }}"
+
+[sce]
+maxn = {{ sce.maxn }}
+kstop = {{ sce.kstop }}
+pcento = {{ sce.pcento }}
+

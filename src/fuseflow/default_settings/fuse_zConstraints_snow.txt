@@ -7,6 +7,7 @@ F 0     0.000    99.000   -99.000 .10   1.0 0 0 0  0 0 0 RH1P_MEAN NO_CHILD1 NO_
 F 0     0.400    99.000   -99.000 .10   1.0 0 0 0  0 0 0 RH1P_SDEV NO_CHILD1 NO_CHILD2 ! prior_par2/hyp_par1: prior sdev of hypermean
 F 0     0.050    99.000   -99.000 .10   1.0 0 0 0  0 0 0 RH2P_MEAN NO_CHILD1 NO_CHILD2 ! prior_par1/hyp_par2: lower bound of hypersdev
 F 0     0.700    99.000   -99.000 .10   1.0 0 0 0  0 0 0 RH2P_SDEV NO_CHILD1 NO_CHILD2 ! prior_par2/hyp_par2: upper bound of hypersdev
+T 0     2.000     0.001    20.000 .10   1.0 0 0 0  0 0 0 REFSINT_0 NO_CHILD1 NO_CHILD2 ! characteristic interception storage (mm)
 T 0   100.000    25.000   500.000 .10  10.0 0 0 0  0 0 0 MAXWATR_1 NO_CHILD1 NO_CHILD2 ! depth of the upper soil layer (mm)
 T 0  1000.000    50.000  5000.000 .10 100.0 0 0 0  0 0 0 MAXWATR_2 NO_CHILD1 NO_CHILD2 ! depth of the lower soil layer (mm)
 T 0     0.500     0.050     0.950 .10   0.1 0 0 0  0 0 0 FRACTEN   NO_CHILD1 NO_CHILD2 ! fraction total storage in tension storage (-)

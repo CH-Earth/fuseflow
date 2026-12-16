@@ -1,14 +1,15 @@
-"""Core functionality for MarrmotFlow package."""
+"""Core functionality for FuseFlow package (FUSE2)."""
 # internal imports
 from ._default_dicts import (
     default_forcing_units,
     default_forcing_vars,
     default_models,
+    default_output_variables,
 )
 
 from .utils import _calculate_polygon_areas
 
-from .templating import render_settings
+from .templating import render_control_file
 
 # built-in imports
 import glob
@@ -51,6 +52,29 @@ else:
 pkgdir = sys.modules['fuseflow'].__path__[0]
 setting_path = os.path.join(pkgdir, 'default_settings')
 
+_FORCING_KEY_ALIASES = {
+    'precip': 'precipitation',
+    'precipitation': 'precipitation',
+    'pr': 'precipitation',
+    'temp': 'temperature',
+    'temperature': 'temperature',
+    'tas': 'temperature',
+}
+
+
+def _normalize_forcing_keys(mapping: Dict[str, str]) -> Dict[str, str]:
+    """Normalize forcing variable/unit keys to canonical names."""
+    normalized = {}
+    for key, value in (mapping or {}).items():
+        canonical = _FORCING_KEY_ALIASES.get(str(key).lower())
+        if canonical is None:
+            raise ValueError(
+                f"Unsupported forcing key '{key}'. "
+                "Use 'precipitation'/'precip' and 'temperature'/'temp'."
+            )
+        normalized[canonical] = value
+    return normalized
+
 
 class FUSEWorkflow:
     """A class representing a FUSE workflow."""
@@ -76,16 +100,15 @@ class FUSEWorkflow:
         Parameters
         ----------
         forcing_vars : Dict[str, str], optional
-            Dictionary of forcing variables and their units, by default {}.
-            The mandatory keys to this dictionary are:
-            - 'precip': Precipitation variable name
-            - 'temp': Temperature variable name
-            The values must be present in the `forcing_files`.
+            Dictionary mapping canonical forcing names to variable names in the
+            forcing files. Aliases `precip`/`precipitation` and
+            `temp`/`temperature` are accepted. Both precipitation and
+            temperature are mandatory.
         forcing_files : Sequence[PathLike] | PathLike, optional
             Sequence of paths to forcing files or a single path, by default None
         forcing_units : Dict[str, str], optional
-            Dictionary of units for the forcing variables, by default {}.
-            The keys must match the keys in `forcing_vars`, and the values
+            Dictionary of units for the forcing variables, by default package
+            defaults. Keys may use the same aliases as `forcing_vars`; values
             must be valid pint units.
         pet_method : str, optional
             Method for calculating potential evapotranspiration, by default "hamon"
@@ -130,19 +153,37 @@ class FUSEWorkflow:
         else:
             raise TypeError("cat must be a GeoDataFrame or a PathLike object.")
         
-        # assign forcing variables
-        self.forcing_vars = forcing_vars
+        # assign forcing variables (accept precip/temp and precipitation/temperature)
+        self.forcing_vars = _normalize_forcing_keys(forcing_vars)
+        missing_forcing_vars = [
+            key for key in ('precipitation', 'temperature')
+            if key not in self.forcing_vars
+        ]
+        if missing_forcing_vars:
+            raise ValueError(
+                "forcing_vars must define both precipitation and temperature "
+                f"(missing: {', '.join(missing_forcing_vars)})"
+            )
 
         # if not a list of forcing files and is a PathLike, read the files using glob.glob
-        if isinstance(forcing_files, PathLike):
-            forcing_files = glob.glob(os.path.join(forcing_files, "**/*.nc*"), recursive=True)
+        if isinstance(forcing_files, (str, PathLike)):
+            forcing_files_path = os.fspath(forcing_files)
+            if os.path.isfile(forcing_files_path):
+                forcing_files = [forcing_files_path]
+            else:
+                forcing_files = glob.glob(
+                    os.path.join(forcing_files_path, "**/*.nc*"), recursive=True
+                )
 
         # if not, then the user must provide a list of forcing files in NetCDF format
         # assigning a class attribute
         self.forcing_files = forcing_files
 
-        # assign forcing units
-        self.forcing_units = forcing_units
+        # assign forcing units, defaulting to package units when omitted
+        self.forcing_units = _normalize_forcing_keys(forcing_units)
+        for canonical in default_forcing_units:
+            if canonical not in self.forcing_units:
+                self.forcing_units[canonical] = default_forcing_units[canonical]
 
         # assign pet method
         self.pet_method = pet_method
@@ -273,22 +314,36 @@ class FUSEWorkflow:
             return {FUSEWorkflow._json_decoder(k): FUSEWorkflow._json_decoder(v) for k, v in obj.items()}
         return obj
 
-    @property
-    def area(self) -> float:
-        """
-        Calculate the area of the catchment in square meters.
-        If the catchment does not have a CRS, it will assume a default CRS of EPSG:4326.
-        """
-        area = _calculate_polygon_areas(
+    def _get_cat_areas(self) -> np.ndarray:
+        """Calculate polygon areas in square meters for each HRU."""
+        areas = _calculate_polygon_areas(
             gdf=self.cat,
             target_area_unit='m ** 2',  # default unit is square meters
         )
+        return np.asarray(areas['area'].pint.magnitude.values, dtype=float)
 
-        area = area['area'].pint.magnitude.values[0]  # remove Pint units for simplicity
+    def _get_cat_wgs84(self) -> gpd.GeoDataFrame:
+        """Return a copy of the catchment GeoDataFrame in EPSG:4326."""
+        cat = self.cat.copy()
+        if cat.crs is None:
+            warnings.warn(
+                "Catchment (cat) does not have a CRS. A default of "
+                "EPSG:4326 will be used for latitude/longitude calculation.",
+                UserWarning,
+            )
+            cat = cat.set_crs(epsg=4326)
+        elif cat.crs.to_epsg() != 4326:
+            cat = cat.to_crs(epsg=4326)
+        return cat
 
-        # calculate the area in square meters
-        return area
-    
+    @property
+    def area(self) -> float:
+        """
+        Calculate the total catchment area in square meters (sum across HRUs).
+        If the catchment does not have a CRS, EPSG:4326 will be assumed.
+        """
+        return float(np.sum(self._get_cat_areas()))
+
     # class methods
     def run(self):
         """Run the workflow."""
@@ -304,47 +359,160 @@ class FUSEWorkflow:
         return f"Workflow executed successfully with {len(self.forcing_files)} forcing files."
 
     def save(self, save_path: PathLike): # type: ignore
-        """Save the workflow output to a specified path."""
+        """Save the workflow output as a FUSE2 model instance."""
         if not hasattr(self, 'forcing') or self.forcing is None:
             raise ValueError("No output matrix to save. Run the workflow first.")
-        
+        if not hasattr(self, 'elev_bands') or self.elev_bands is None:
+            raise ValueError("No elevation bands to save. Run the workflow first.")
+
+        save_path = os.path.abspath(os.fspath(save_path))
+
         # check if the save_path exists, if not, create it
-        if not os.path.exists(save_path):
-            os.makedirs(save_path, exist_ok=True)
-        # also check for the save_path/settings, input, and output directories
+        os.makedirs(save_path, exist_ok=True)
         os.makedirs(os.path.join(save_path, 'settings'), exist_ok=True)
         os.makedirs(os.path.join(save_path, 'input'), exist_ok=True)
         os.makedirs(os.path.join(save_path, 'output'), exist_ok=True)
 
-        # Create .mat file using the scipy.io.savemat function
-        # the dataframe must be a cobination of self.df and self.pet
+        # write one FUSE2 TOML control file per model
         for model in self.model_number:
             content = self.init_model_file(base_path=save_path, model_n=model)
-            # save the `fm_catch` content to a text file
-            with open(os.path.join(save_path, f'{self.name}_{model}.txt'), 'w') as f:
+            with open(os.path.join(save_path, f'{self.name}_{model}.toml'), 'w') as f:
                 f.write(content)
 
-        # save the forcing data to a NetCDF file
-        self.forcing.to_netcdf(os.path.join(save_path, 'input', f'{self.name}_input.nc'))
+        # save FUSE2-formatted forcing/hydromet data to a NetCDF file
+        forcing_out = self._build_output_dataset()
+        forcing_out.to_netcdf(
+            os.path.join(save_path, 'input', f'{self.name}_input.nc'),
+            engine='netcdf4',
+        )
         # save the elevation bands to a NetCDF file
-        self.elev_bands.to_netcdf(os.path.join(save_path, 'input', f'{self.name}_elev_bands.nc'))
+        self.elev_bands.to_netcdf(
+            os.path.join(save_path, 'input', f'{self.name}_elev_bands.nc'),
+            engine='netcdf4',
+        )
 
-        # copy the defaults files and folders to the settings directory
+        # copy the default settings files and folders to the settings directory
         for f in glob.glob(os.path.join(setting_path, '*')):
             # if a file, copy it to the settings directory
             if os.path.isfile(f):
                 shutil.copy2(f, os.path.join(save_path, 'settings'))
             # if a directory, copy it to the settings directory
             elif os.path.isdir(f):
-                shutil.copytree(f, os.path.join(save_path, 'settings', os.path.basename(f)))
+                shutil.copytree(
+                    f,
+                    os.path.join(save_path, 'settings', os.path.basename(f)),
+                    dirs_exist_ok=True,
+                )
 
         return f"Outputs saved to {save_path}"
+
+    def _build_output_dataset(self) -> xr.Dataset:
+        """Build a FUSE2-compatible hydromet input dataset (HRU/point-list layout)."""
+        time_index = pd.DatetimeIndex(self.forcing.indexes['time'])
+        if time_index.tz is not None:
+            time_index = time_index.tz_localize(None)
+
+        ref_time = pd.Timestamp('1950-01-01 00:00:00')
+        days = np.asarray(
+            (time_index - ref_time).total_seconds() / 86400.0,
+            dtype=float,
+        )
+        time_units = 'days since 1950-01-01 00:00:00'
+
+        time_attrs = {
+            'axis': 'T',
+            'bounds': 'time_bnds',
+            'standard_name': 'time',
+            'units': time_units,
+            'calendar': 'proleptic_gregorian',
+            'long_name': 'midpoint of time interval',
+        }
+        time_bounds = np.column_stack([days - 0.5, days + 0.5]).astype(float)
+
+        hru_values = self.forcing['hru'].values
+        lat_values = np.asarray(self.forcing['latitude'].values, dtype=float)
+        lon_values = np.asarray(self.forcing['longitude'].values, dtype=float)
+        area_values = np.asarray(
+            self.forcing['cell_area_in_basin'].values, dtype=float
+        )
+        if not np.all(np.isfinite(area_values)) or np.any(area_values <= 0):
+            raise ValueError(
+                "cell_area_in_basin values must be finite and strictly positive."
+            )
+
+        data_vars = {}
+
+        forcing_units = {
+            'pr': 'millimeter / day',
+            'temp': 'degree_Celsius',
+            'pet': 'millimeter / day',
+        }
+        for var in ('pr', 'temp', 'pet'):
+            src = self.forcing[var].transpose('time', 'hru')
+            attrs = dict(src.attrs)
+            attrs['units'] = forcing_units[var]
+            data_vars[var] = (('time', 'hru'), src.values.astype(float), attrs)
+
+        q_obs = self.forcing['q_obs'].transpose('time', 'nobs')
+        q_attrs = dict(q_obs.attrs)
+        q_attrs['units'] = 'millimeter / day'
+        data_vars['q_obs'] = (
+            ('time', 'nobs'),
+            q_obs.values.astype(float),
+            q_attrs,
+        )
+
+        data_vars['time_bnds'] = (
+            ('time', 'nbnds'),
+            time_bounds,
+        )
+
+        data_vars['latitude'] = (
+            ('hru',),
+            lat_values,
+            {
+                'long_name': 'latitude',
+                'standard_name': 'latitude',
+                'units': 'degrees_north',
+            },
+        )
+        data_vars['longitude'] = (
+            ('hru',),
+            lon_values,
+            {
+                'long_name': 'longitude',
+                'standard_name': 'longitude',
+                'units': 'degrees_east',
+            },
+        )
+        data_vars['cell_area_in_basin'] = (
+            ('hru',),
+            area_values,
+            {
+                'long_name': 'area of spatial element within basin',
+                'units': 'm2',
+            },
+        )
+
+        ds_out = xr.Dataset(
+            data_vars=data_vars,
+            coords={
+                'time': ('time', days, time_attrs),
+                'hru': ('hru', hru_values, {'long_name': 'HRU identifier'}),
+                'nobs': ('nobs', [1]),
+            },
+        )
+        ds_out['time_bnds'].attrs = {
+            'units': time_units,
+            'calendar': 'proleptic_gregorian',
+        }
+        return ds_out
 
     def __str__(self):
         return f"FUSEWorkflow(forcing_files={self.forcing_files})"
     
     def init_forcing_files(self):
-        """Initialize forcing files."""
+        """Initialize forcing files in FUSE2 HRU/point-list layout (time, hru)."""
         # check the timezones
         if self.forcing_time_zone is None:
             warnings.warn(
@@ -355,44 +523,26 @@ class FUSEWorkflow:
 
         # check the model time-zone
         if self.model_time_zone is None:
-            # try extracting the time zone from the provided `cat` file
-            # calculate area's centroid coordinates---basically what is done
-            # in the `init_class` method
             warnings.warn(
                 "No `model_time_zone` provided in the settings. "
                 "Autodetecting the time zone using `timezonefinder` "
                 "based on the centroid coordinates of the catchment.",
                 UserWarning,
             )
-            if not self.cat.crs:
-                warnings.warn(
-                    "Catchment (cat) does not have a CRS. A default of "
-                    "EPSG:4326 will be used for latitude calculation.",
-                    UserWarning)
-                self.cat.set_crs(epsg=4326, inplace=True)
+            cat_wgs84 = self._get_cat_wgs84()
+            lat = cat_wgs84.geometry.centroid.y.mean()
+            lng = cat_wgs84.geometry.centroid.x.mean()
 
-            # if crs is not set to EPSG:4326, then convert it to EPSG:4326
-            elif self.cat.crs != 'EPSG:4326':
-                self.cat.to_crs(epsg=4326, inplace=True)
-
-            # calculate the latitude from the catchment geometry
-            lat = self.cat.geometry.centroid.y.mean()
-            lng = self.cat.geometry.centroid.x.mean()
-
-            # extracing the model time zone from the coordinates
             self.model_time_zone = timezonefinder.TimezoneFinder().timezone_at(
                 lat=lat,
                 lng=lng
             )
 
-            # Print the model time zone
             if self.model_time_zone:
                 warnings.warn(
                     f"Autodetected model time zone: {self.model_time_zone}",
                     UserWarning,
                 )
-            # if the model time zone is None, then assume UTC
-            # and warn the user
             else:
                 self.model_time_zone = 'UTC'
                 warnings.warn(
@@ -404,85 +554,139 @@ class FUSEWorkflow:
 
         _ureg = pint.UnitRegistry(force_ndarray_like=True)
 
+        forcing_files = self.forcing_files or []
+        if isinstance(forcing_files, (str, PathLike)):
+            forcing_files = [forcing_files]
+        forcing_files = sorted(os.fspath(p) for p in forcing_files)
+        if not forcing_files:
+            raise ValueError("No forcing files found. Provide `forcing_files`.")
+        self.forcing_files = forcing_files
+
         # read the forcing files using xarray and create a self.forcing
-        datasets = [xr.open_dataset(p) for p in sorted(self.forcing_files)]
+        datasets = [xr.open_dataset(p) for p in forcing_files]
         ds = xr.concat(datasets, 'time')
 
         # adjust the model time zone
         if self.model_time_zone != self.forcing_time_zone:
-            # convert the self.forcing to the forcing time zone
             ds = ds.assign_coords({
                    'time': ds.time.to_index().tz_localize(self.forcing_time_zone).tz_convert(self.model_time_zone).tz_localize(None)
                 })
 
-        # rename the self.forcing variables to match the forcing_vars
-        # and assign pint units to the self.forcing variables
+        # rename the forcing variables to the canonical target names (pr, temp)
         rename_vars_dict = {}
-        for key, value in self.forcing_vars.items():
-            if value in ds.variables:
-                rename_vars_dict[value] = default_forcing_vars.get(key)
+        for canonical, source_var in self.forcing_vars.items():
+            if source_var not in ds.variables:
+                raise ValueError(
+                    f"Forcing variable '{source_var}' not found in forcing files."
+                )
+            target = default_forcing_vars[canonical]
+            if source_var != target:
+                rename_vars_dict[source_var] = target
         ds = ds.rename(rename_vars_dict)
-
-        # drop the variable not in self.forcing_vars
         ds = ds[list(default_forcing_vars.values())]
 
-        # assign pint units to the self.forcing variables
+        # assign pint units to the forcing variables
         renamed_forcing_units = {}
-        for key, value in self.forcing_units.items():
-            new_key = default_forcing_vars.get(key)
-            renamed_forcing_units[new_key] = value
+        for canonical, target in default_forcing_vars.items():
+            renamed_forcing_units[target] = self.forcing_units.get(
+                canonical, default_forcing_units[canonical]
+            )
         ds = ds.pint.quantify(units=renamed_forcing_units, unit_registry=_ureg)
 
-        # convert the self.forcing units to the default forcing units
-        renamed_to_forcing_units = {}
-        for key, value in default_forcing_units.items():
-            new_key = default_forcing_vars.get(key)
-            renamed_to_forcing_units[new_key] = value
+        # convert the forcing units to the default forcing units
+        renamed_to_forcing_units = {
+            default_forcing_vars[canonical]: units
+            for canonical, units in default_forcing_units.items()
+        }
         ds = ds.pint.to(units=renamed_to_forcing_units)
-
-        # after unit conversion, dequantify the self.forcing
         ds = ds.pint.dequantify()
 
-        # calculate the centroid coordinates of the catchment(s)
-        # Extract COMID and centroid coordinates
-        # the id should be common between `self.cat` and `ds`
-        id_to_coords = {}
-        # `id` is basically the dimension not named `time` in `ds`
-        id = list(set(ds.dims) - {'time'})[0]
-        for idx, row in self.cat.iterrows():
-            centroid = row['geometry'].centroid
-            id_value = row[id]
-            id_to_coords[id_value] = (centroid.y, centroid.x)  # (lat, lon)
+        # identify spatial ID dimension and get IDs present in forcing
+        spatial_dims = [d for d in ds.dims if d != 'time']
+        if len(spatial_dims) != 1:
+            raise ValueError(
+                "Forcing files must have exactly one non-time spatial dimension; "
+                f"found dimensions: {list(ds.dims)}"
+            )
+        id_dim = spatial_dims[0]
+        ds[id_dim] = ds[id_dim].astype(int)
+        ds_ids = np.asarray(ds[id_dim].values, dtype=int)
 
-        # Get the COMIDs from your self.forcing
-        # assure ds[id] is an integer
-        ds[id] = ds[id].astype(int)
-        # select id values
-        ds_ids = ds[id].values
+        # get HRU coordinates and areas from catchment polygons aligned with forcing IDs
+        cat_wgs84 = self._get_cat_wgs84()
+        if id_dim in cat_wgs84.columns:
+            cat_ids = cat_wgs84[id_dim].astype(int).values
+        elif cat_wgs84.index.name == id_dim:
+            cat_ids = cat_wgs84.index.astype(int).values
+        else:
+            raise ValueError(
+                f"Catchment data must contain an ID field matching forcing dimension '{id_dim}'."
+            )
 
-        # Create coordinate arrays
-        lats = np.array([id_to_coords[id_value][0] for id_value in ds_ids])
-        lons = np.array([id_to_coords[id_value][1] for id_value in ds_ids])
+        centroids = cat_wgs84.geometry.centroid
+        id_to_coords = {
+            int(cid): (float(cy), float(cx))
+            for cid, cy, cx in zip(cat_ids, centroids.y, centroids.x)
+        }
+        missing_ids = [int(v) for v in ds_ids if int(v) not in id_to_coords]
+        if missing_ids:
+            raise ValueError(
+                f"Catchment data is missing forcing HRU IDs: {missing_ids}"
+            )
+        lats = np.array([id_to_coords[int(v)][0] for v in ds_ids], dtype=float)
+        lons = np.array([id_to_coords[int(v)][1] for v in ds_ids], dtype=float)
 
-        # Rename the COMID dimension to something more generic (we'll change it later)
-        ds_renamed = ds.rename({id: 'location'})
+        cat_areas = self._get_cat_areas()
+        id_to_area = {
+            int(cid): float(area)
+            for cid, area in zip(cat_ids, cat_areas)
+        }
+        areas = np.array([id_to_area[int(v)] for v in ds_ids], dtype=float)
 
-        # Assign the new coordinates
-        ds_renamed.coords['latitude'] = ('location', lats)
-        ds_renamed.coords['longitude'] = ('location', lons)
-
-        # Swap the dimension from COMID to lat/lon
-        # First stack the lat/lon into a multi-index
-        ds_stacked = ds_renamed.set_index(location=('latitude', 'longitude'))
-
-        # Then unstack to create separate dimensions
-        ds_final = ds_stacked.unstack('location')
+        # rename spatial dimension to hru and attach coordinates aligned to forcing order
+        ds = ds.rename({id_dim: 'hru'})
+        ds = ds.assign_coords(
+            hru=('hru', ds_ids),
+            latitude=('hru', lats),
+            longitude=('hru', lons),
+        )
+        ds['latitude'].attrs = {
+            'long_name': 'latitude',
+            'standard_name': 'latitude',
+            'units': 'degrees_north',
+        }
+        ds['longitude'].attrs = {
+            'long_name': 'longitude',
+            'standard_name': 'longitude',
+            'units': 'degrees_east',
+        }
 
         # resample the time dimension to daily frequency
-        ds_final = ds_final.resample(time='1D').mean()
+        ds = ds.resample(time='1D').mean()
 
-        # Assign the final self.forcing to self.forcing
-        self.forcing = ds_final
+        for var in default_forcing_vars.values():
+            ds[var] = ds[var].transpose('time', 'hru')
+
+        ds['pr'].attrs = {
+            'long_name': 'precipitation rate',
+            'units': 'millimeter / day',
+        }
+        ds['temp'].attrs = {
+            'long_name': 'mean air temperature',
+            'units': 'degree_Celsius',
+        }
+
+        ds['cell_area_in_basin'] = xr.DataArray(
+            areas,
+            dims=('hru',),
+            coords={'hru': ds['hru'].values},
+            attrs={
+                'long_name': 'area of spatial element within basin',
+                'units': 'm2',
+            },
+        )
+
+        self.forcing = ds
 
         return
 
@@ -490,150 +694,147 @@ class FUSEWorkflow:
         """Initialize potential evapotranspiration (PET) calculation."""
         if self.pet_method != "hamon":
             raise ValueError(f"Invalid PET method: {self.pet_method}. Only 'hamon' is supported.")
-        
-        # FIXME: More flexibility is needed in the future for different PET methods
-        # extract the latitude from the catchment object, first checking if `cat` has a crs
-        if not self.cat.crs:
-            warnings.warn(
-                "Catchment (cat) does not have a CRS. A default of "
-                "EPSG:4326 will be used for latitude calculation.",
-                UserWarning)
-            self.cat.set_crs(epsg=4326, inplace=True)
-        # if crs is not set to EPSG:4326, then convert it to EPSG:4326
-        elif self.cat.crs != 'EPSG:4326':
-            self.cat.to_crs(epsg=4326, inplace=True)
 
-        # calculate the latitude from the catchment geometry
-        lats = self.forcing['latitude'].to_numpy()[0]
+        temp = self.forcing['temp'].transpose('time', 'hru')
+        lats = np.asarray(self.forcing['latitude'].values, dtype=float)
+        n_time = temp.sizes['time']
+        n_hru = temp.sizes['hru']
+        pet_values = np.empty((n_time, n_hru), dtype=float)
 
-        # Calculate for each lat/lon point
-        # Calculate PET while preserving dimensions
-        temp_df = self.forcing['temp'].to_dataframe()
-        temp_df = temp_df.reset_index().set_index('time')
-        temp_df = temp_df.drop(columns=['latitude', 'longitude'], errors='ignore')
+        for ihru, hru in enumerate(temp['hru'].values):
+            tmean = temp.sel(hru=hru).to_pandas()
+            pet = pyet.hamon(
+                tmean=tmean,
+                lat=pyet.utils.deg_to_rad(float(lats[ihru])),
+            )
+            pet_arr = np.asarray(pet, dtype=float).reshape(-1)
+            if pet_arr.size != n_time:
+                raise ValueError(
+                    f"Unexpected PET length {pet_arr.size}; expected {n_time}."
+                )
+            pet_values[:, ihru] = pet_arr
 
-        pet = pyet.hamon(
-            tmean=temp_df['temp'],
-            lat=pyet.utils.deg_to_rad(lats), # latitude values should be in radians
+        self.forcing['pet'] = xr.DataArray(
+            pet_values,
+            dims=('time', 'hru'),
+            coords={'time': temp['time'], 'hru': temp['hru']},
         )
-
-        # assign pet to the self.forcing
-        self.forcing['pet'] = pet
-
-        # fix dimension orders
-        # Create a spatial mask of ones with lat/lon dimensions
-        spatial_ones = xr.ones_like(self.forcing['temp'].isel(time=0))
-
-        # Multiply your time-series variable by the ones to broadcast it
-        self.forcing['pet'] = self.forcing['pet'] * spatial_ones
-
-        # Assuring the order of dimensions is time, latitude, longitude
-        self.forcing['pet'] = self.forcing['pet'].transpose('time', 'latitude', 'longitude')
-
-        # Set attributes for the new variable
         self.forcing['pet'].attrs = {
             'long_name': 'Potential Evapotranspiration',
             'units': 'millimeter / day',
-            'source': 'Potential evapotranspiration estimated using Hamon, 1963, Trans. Am. Soc. Civ. Eng.'
+            'source': 'Potential evapotranspiration estimated using Hamon, 1963, Trans. Am. Soc. Civ. Eng.',
         }
 
         return
 
     def init_streamflow(self):
-        """Initialize streamflow data."""
+        """Initialize streamflow observations in FUSE2 (time, nobs) layout."""
+        time_index = pd.DatetimeIndex(self.forcing.indexes['time'])
+
         if self.streamflow is None:
-            self.forcing['q_obs'] = xr.ones_like(self.forcing.temp)
+            q_values = np.ones(len(time_index), dtype=float)
         else:
-            # adding streamflow data to the forcing object
-            ds_obs = self.streamflow.sel(time=slice(self.settings['start_date'], self.settings['end_date']))
-            full_time = pd.date_range(start=self.settings['start_date'], end=self.settings['end_date'], freq='D')
-            ds_complete = ds_obs.reindex({'time': full_time}, fill_value=0)
-            # Create a spatial mask of ones with lat/lon dimensions
-            spatial_ones = xr.ones_like(self.forcing.temp.isel(time=0))
+            obs = self.streamflow
+            if set(obs.dims) != {'time'}:
+                obs = obs.squeeze(drop=True)
+                if set(obs.dims) != {'time'}:
+                    raise ValueError(
+                        "streamflow must be a 1-D time series along the 'time' dimension."
+                    )
+            if obs.indexes['time'].tz is not None:
+                obs = obs.assign_coords(
+                    time=obs.indexes['time'].tz_localize(None)
+                )
+            q_values = obs.reindex(time=time_index, fill_value=0).values.astype(float)
+            q_values = np.nan_to_num(q_values, nan=0.0)
 
-            # Multiply your time-series variable by the ones to broadcast it
-            self.forcing['q_obs'] = ds_complete * spatial_ones
+        # streamflow is typically provided in m ** 3 / s; convert to mm/day
+        q_values = q_values * 86400.0 * 1000.0 / self.area
 
-        # adjust units for the streamflow data
-        # streamflow is typically provided in m ** 3 / s, so we convert it to
-        # millimeter / day, given the area of the catchment
-        # The area is calculated in square meters, as a special property
-        # of the FUSEWorkflow class
-        self.forcing['q_obs'] = self.forcing['q_obs'] * 86400 * 1000 / self.area
-
-        # adjust attributes for the streamflow data
-        self.forcing['q_obs'].attrs = {
-            'long_name': 'Mean observed daily discharge',
-            'units': 'millimeter / day',
-            'source': 'Streamflow data provided by the user or generated as a placeholder.',
-        }
+        self.forcing['q_obs'] = xr.DataArray(
+            q_values[:, np.newaxis],
+            dims=('time', 'nobs'),
+            coords={'time': time_index, 'nobs': [1]},
+            attrs={
+                'long_name': 'Mean observed daily discharge',
+                'units': 'millimeter / day',
+                'source': 'Streamflow data provided by the user or generated as a placeholder.',
+            },
+        )
 
         return
 
     def init_elev_bands(self):
-        """Initialize elevation bands."""
-        # if extra information is provided in the input files
+        """Initialize elevation bands in FUSE2 HRU/point-list layout."""
         if self.elev_bands is not None:
-            # read the elevation bands from the provided path
-            if isinstance(self.elev_bands, (PathLike, str)):
-                elev_bands_file = pd.read_csv(self.elev_bands, index_col=0, header=0)
-                elev_bands_value = elev_bands_file.iloc[0, 0].values()[0]
+            if isinstance(self.elev_bands, (str, PathLike)):
+                elev_bands_file = pd.read_csv(
+                    os.fspath(self.elev_bands), index_col=0, header=0
+                )
+                elev_bands_value = elev_bands_file.iloc[0, 0]
+                if hasattr(elev_bands_value, '__len__') and not isinstance(elev_bands_value, str):
+                    elev_bands_value = np.asarray(elev_bands_value).reshape(-1)[0]
+                elev_bands_value = float(elev_bands_value)
+            elif isinstance(self.elev_bands, (int, float, np.integer, np.floating)):
+                elev_bands_value = float(self.elev_bands)
             else:
-                raise TypeError("elev_bands must be a PathLike or a string.")
-
+                raise TypeError(
+                    "elev_bands must be a PathLike, a string, or a numeric elevation."
+                )
         else:
-            elev_bands_value = 1000
+            elev_bands_value = 1000.0
 
-        # create a numpy.array of the elevation bands
-        data = np.array([[[elev_bands_value]]])  # Shape: (elevation_band, latitude, longitude)
+        n_hru = self.forcing.sizes['hru']
+        hru_values = self.forcing['hru'].values
 
-        # default prec_frac and area_frac values
-        prec_frac = np.array([[[1.0]]])  # Shape: (elevation_band, latitude, longitude)
-        area_frac = np.array([[[1.0]]])  # Shape: (elevation_band, latitude, longitude)
+        # single elevation band covering the whole catchment per HRU
+        data = np.full((1, n_hru), elev_bands_value, dtype=np.float64)
+        prec_frac = np.ones((1, n_hru), dtype=np.float64)
+        area_frac = np.ones((1, n_hru), dtype=np.float64)
 
         ds = xr.Dataset(
             {
-                'mean_elev': (['elevation_band', 'latitude', 'longitude'], data),
-                'area_frac': (['elevation_band', 'latitude', 'longitude'], area_frac),
-                'prec_frac': (['elevation_band', 'latitude', 'longitude'], prec_frac),
+                'mean_elev': (['elevation_band', 'hru'], data),
+                'area_frac': (['elevation_band', 'hru'], area_frac),
+                'prec_frac': (['elevation_band', 'hru'], prec_frac),
             },
             coords={
-                'latitude': self.forcing.latitude, # Assuming latitude is defined in the forcing data
-                'longitude': self.forcing.longitude, # Assuming longitude is defined in the forcing data
-            }
+                'elevation_band': np.arange(1, 2),
+                'hru': hru_values,
+                'latitude': (
+                    ['hru'],
+                    np.asarray(self.forcing['latitude'].values, dtype=float),
+                ),
+                'longitude': (
+                    ['hru'],
+                    np.asarray(self.forcing['longitude'].values, dtype=float),
+                ),
+            },
         )
 
-        # Assign the elevation_band as a coordinate variable
-        ds = ds.assign_coords(elevation_band=np.arange(1, len(data) + 1))
-
-        # Add attributes
         ds['mean_elev'].attrs = {
             'long_name': 'Mid-point elevation of each elevation band',
-            'units': 'm asl'
+            'units': 'm asl',
         }
         ds['area_frac'].attrs = {
             'long_name': 'Fraction of the catchment covered by each elevation band',
-            'units': 'dimensionless'
+            'units': 'dimensionless',
         }
         ds['prec_frac'].attrs = {
             'long_name': 'Fraction of catchment precipitation that falls on each elevation band - same as area_frac',
-            'units': 'dimensionless'
+            'units': 'dimensionless',
         }
         ds['elevation_band'].attrs = {
             'long_name': 'elevation_band',
-            'units': 'dimensionless'
+            'units': 'dimensionless',
         }
         ds['latitude'].attrs = {
             'long_name': 'latitude',
-            'units': 'degreesN'
+            'units': 'degreesN',
         }
         ds['longitude'].attrs = {
             'long_name': 'longitude',
-            'units': 'degreesE'
-        }
-        ds['elevation_band'].attrs = {
-            'long_name': 'elevation_band',
-            'units': 'dimensionless'
+            'units': 'degreesE',
         }
 
         self.elev_bands = ds
@@ -644,29 +845,22 @@ class FUSEWorkflow:
         self,
         base_path: str | PathLike, # type: ignore
         model_n: int,
-    ) -> None:
-        """Initialize the model file for the given model number."""
-
+    ) -> str:
+        """Render the FUSE2 TOML control file for the given model number."""
+        save_path = os.path.abspath(os.fspath(base_path))
         paths_dict = {
-            'settings': os.path.join(base_path, 'settings/'),
-            'input': os.path.join(base_path, 'input/'),
-            'output': os.path.join(base_path, 'output/'),
+            'settings': os.path.join(save_path, 'settings') + os.sep,
+            'input': os.path.join(save_path, 'input') + os.sep,
+            'output': os.path.join(save_path, 'output') + os.sep,
         }
-
-        # if `start_evaluation` and `end_evaluation` are not provided in the settings,
-        # then use the start and end dates from the forcing data
-        if 'start_evaluation' not in self.settings or 'end_evaluation' not in self.settings:
-            if 'time' not in self.forcing.dims:
-                raise ValueError("Forcing data must have a 'time' dimension to extract start and end dates.")
-            start_eval = self.forcing.time[-10]
-            end_eval = self.forcing.time.max()[0]
-        else:
-            start_eval = self.settings['start_evaluation']
-            end_eval = self.settings['end_evaluation']
 
         # start_date and end_date are mandatory settings
         start_date = self.settings['start_date']
         end_date = self.settings['end_date']
+
+        # default evaluation period to simulation period when not provided
+        start_eval = self.settings.get('start_evaluation', start_date)
+        end_eval = self.settings.get('end_evaluation', end_date)
 
         date_dict = {
             'start_date': self._format_dates(start_date),
@@ -675,21 +869,60 @@ class FUSEWorkflow:
             'end_evaluation': self._format_dates(end_eval),
         }
 
-        # create the content of the model file
-        fm_catch = render_settings(
-            paths=paths_dict,
-            dates=date_dict,
-            model=model_n
+        output_variables = self.settings.get(
+            'output_variables', list(default_output_variables)
+        )
+        if not isinstance(output_variables, (list, tuple)) or not all(
+            isinstance(v, str) for v in output_variables
+        ):
+            raise ValueError(
+                "settings['output_variables'] must be a list of variable name strings."
+            )
+
+        calibration = self.settings.get('calibration', {})
+        if calibration is None:
+            calibration = {}
+        if not isinstance(calibration, dict):
+            raise TypeError("settings['calibration'] must be a dictionary.")
+        metric = calibration.get(
+            'metric', self.settings.get('metric', 'KGE')
+        )
+        transfo = calibration.get(
+            'transfo',
+            self.settings.get('transfo', self.settings.get('transform', '1')),
         )
 
-        # return the rendered content
-        return fm_catch
-    
+        sce = self.settings.get('sce', {})
+        if sce is None:
+            sce = {}
+        if not isinstance(sce, dict):
+            raise TypeError("settings['sce'] must be a dictionary.")
+        sce_params = {
+            'maxn': sce.get('maxn', self.settings.get('sce_maxn', 20)),
+            'kstop': sce.get('kstop', self.settings.get('sce_kstop', 3)),
+            'pcento': sce.get('pcento', self.settings.get('sce_pcento', 0.001)),
+        }
+
+        return render_control_file(
+            name=self.name,
+            paths=paths_dict,
+            dates=date_dict,
+            model=model_n,
+            output_variables=list(output_variables),
+            metric=metric,
+            transfo=transfo,
+            sce=sce_params,
+        )
+
     def _format_dates(
         self,
         date: str,
     ) -> str:
-        """Format the date string for the model file."""
-        # read the date string and convert it to a datetime object
-        date_obj = parser.parse(date)
-        return date_obj.strftime("%Y-%m-%d")
+        """Format a date string for the FUSE2 control file."""
+        if isinstance(date, str):
+            date_obj = parser.parse(date)
+        elif hasattr(date, 'strftime'):
+            date_obj = date
+        else:
+            date_obj = parser.parse(str(date))
+        return date_obj.strftime("%Y-%m-%d %H:%M:%S")

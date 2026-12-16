@@ -1,13 +1,20 @@
-"""Default dictionaries for MarrmotFlow."""
+"""Default dictionaries for FuseFlow."""
 
 default_forcing_units = {
     "precipitation": "millimeter / day",
-    "temperature": "celsius"}
+    "temperature": "celsius",
+}
 
 default_forcing_vars = {
-    'temperature': 'temp',
-    'precipitation': 'pr'
+    "temperature": "temp",
+    "precipitation": "pr",
 }
+
+default_output_variables = [
+    "q_instnt",
+    "q_routed",
+    "q_obs",
+]
 
 default_models = [
     2, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 30, 32, 34, 36,
@@ -15,5 +22,5 @@ default_models = [
     72, 78, 84, 90, 96, 102, 108, 114, 120, 126, 132, 138, 144, 146,
     150, 152, 154, 156, 158, 160, 162, 164, 166, 168, 170, 174, 176,
     178, 180, 182, 184, 186, 188, 190, 192, 194, 198, 200, 202, 204,
-    206, 208, 210, 212, 214, 216
+    206, 208, 210, 212, 214, 216,
 ]
