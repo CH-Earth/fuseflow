@@ -76,6 +76,77 @@ def _normalize_forcing_keys(mapping: Dict[str, str]) -> Dict[str, str]:
     return normalized
 
 
+def _preview_values(values, limit: int = 10) -> str:
+    """Format a truncated, comma-separated preview of values for error messages."""
+    values = [str(v) for v in values]
+    preview = ", ".join(values[:limit])
+    if len(values) > limit:
+        preview += f", ... ({len(values) - limit} more)"
+    return preview
+
+
+def _validate_forcing_time(
+    ds: xr.Dataset,
+    start_date: str = None,
+    end_date: str = None,
+) -> xr.Dataset:
+    """Sort the forcing time axis and validate it is unique, contiguous daily, and covers the run period."""
+    if ds.sizes.get('time', 0) == 0:
+        raise ValueError("Forcing data has an empty time dimension.")
+    if not np.issubdtype(ds['time'].dtype, np.datetime64):
+        raise ValueError(
+            "Forcing time coordinate must be a standard datetime64 coordinate "
+            f"(found dtype {ds['time'].dtype})."
+        )
+
+    ds = ds.sortby('time')
+    time_index = pd.DatetimeIndex(ds.indexes['time'])
+    if time_index.isna().any():
+        raise ValueError("Forcing time coordinate contains NaT values.")
+
+    if time_index.has_duplicates:
+        duplicates = (
+            time_index[time_index.duplicated(keep=False)]
+            .unique()
+            .sort_values()
+        )
+        rendered = [ts.strftime('%Y-%m-%d %H:%M:%S') for ts in duplicates]
+        raise ValueError(
+            "Forcing data contains duplicate timestamps: "
+            f"{_preview_values(rendered)}"
+        )
+
+    days = pd.DatetimeIndex(time_index.normalize()).unique().sort_values()
+    expected_days = pd.date_range(start=days.min(), end=days.max(), freq='D')
+    missing_days = expected_days.difference(days)
+    if len(missing_days) > 0:
+        rendered = [d.strftime('%Y-%m-%d') for d in missing_days]
+        raise ValueError(
+            "Forcing data has missing day(s) in its time series: "
+            f"{_preview_values(rendered)}"
+        )
+
+    if start_date is not None and end_date is not None:
+        start_day = pd.Timestamp(parser.parse(str(start_date)).date())
+        end_day = pd.Timestamp(parser.parse(str(end_date)).date())
+        if end_day < start_day:
+            raise ValueError(
+                f"Invalid simulation period: end_date ({end_day.date()}) is before "
+                f"start_date ({start_day.date()})."
+            )
+        required_days = pd.date_range(start=start_day, end=end_day, freq='D')
+        missing_required = required_days.difference(days)
+        if len(missing_required) > 0:
+            rendered = [d.strftime('%Y-%m-%d') for d in missing_required]
+            raise ValueError(
+                "Forcing data does not cover the simulation period "
+                f"({start_day.date()} to {end_day.date()}); missing day(s): "
+                f"{_preview_values(rendered)}"
+            )
+
+    return ds
+
+
 class FUSEWorkflow:
     """A class representing a FUSE workflow."""
 
@@ -566,11 +637,24 @@ class FUSEWorkflow:
         datasets = [xr.open_dataset(p) for p in forcing_files]
         ds = xr.concat(datasets, 'time')
 
-        # adjust the model time zone
-        if self.model_time_zone != self.forcing_time_zone:
-            ds = ds.assign_coords({
-                   'time': ds.time.to_index().tz_localize(self.forcing_time_zone).tz_convert(self.model_time_zone).tz_localize(None)
-                })
+        # normalize the time coordinate to naive model-local time
+        if not isinstance(ds.indexes['time'], pd.DatetimeIndex):
+            raise ValueError(
+                "Forcing files must use a standard datetime64 time coordinate "
+                "(cftime calendars are not supported)."
+            )
+        time_index = pd.DatetimeIndex(ds.indexes['time'])
+        if time_index.tz is None:
+            time_index = time_index.tz_localize(self.forcing_time_zone)
+        time_index = time_index.tz_convert(self.model_time_zone).tz_localize(None)
+        ds = ds.assign_coords({'time': time_index})
+
+        # sort and validate ordering, duplicates, gaps, and simulation coverage
+        ds = _validate_forcing_time(
+            ds,
+            start_date=self.settings['start_date'],
+            end_date=self.settings['end_date'],
+        )
 
         # rename the forcing variables to the canonical target names (pr, temp)
         rename_vars_dict = {}
@@ -661,8 +745,9 @@ class FUSEWorkflow:
             'units': 'degrees_east',
         }
 
-        # resample the time dimension to daily frequency
+        # resample the time dimension to daily frequency and re-validate time axis
         ds = ds.resample(time='1D').mean()
+        ds = _validate_forcing_time(ds)
 
         for var in default_forcing_vars.values():
             ds[var] = ds[var].transpose('time', 'hru')

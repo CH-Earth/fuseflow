@@ -75,6 +75,34 @@ def _build_workflow(tmp_path, **overrides):
     return FUSEWorkflow(**kwargs)
 
 
+def _write_forcing_file(path, time, hru_ids=(101, 102)):
+    """Write a minimal forcing NetCDF file for time-axis tests."""
+    nx_time = len(time)
+    ds = xr.Dataset(
+        {
+            "precip": (
+                ("time", "COMID"),
+                np.tile(
+                    np.linspace(0.0, 5.0, nx_time)[:, None],
+                    (1, len(hru_ids)),
+                ),
+                {"units": "mm/day"},
+            ),
+            "temp": (
+                ("time", "COMID"),
+                np.tile(
+                    np.linspace(-5.0, 10.0, nx_time)[:, None],
+                    (1, len(hru_ids)),
+                ),
+                {"units": "degC"},
+            ),
+        },
+        coords={"time": time, "COMID": list(hru_ids)},
+    )
+    ds.to_netcdf(path)
+    return path
+
+
 def test_save_generates_fuse2_instance(tmp_path):
     workflow = _build_workflow(tmp_path)
     workflow.run()
@@ -166,6 +194,62 @@ def test_save_generates_fuse2_instance(tmp_path):
         assert np.issubdtype(elev["mean_elev"].dtype, np.floating)
         assert np.allclose(elev["area_frac"].sum("elevation_band").values, 1.0)
         assert not np.any(elev["mean_elev"].values == -9999)
+
+
+def test_forcing_time_is_sorted_before_use(tmp_path):
+    time = pd.date_range("2000-01-01", "2000-01-12", freq="D")
+    # Lexicographic file order places the later dates first.
+    later = _write_forcing_file(tmp_path / "part_a.nc", time[6:])
+    earlier = _write_forcing_file(tmp_path / "part_b.nc", time[:6])
+    workflow = _build_workflow(
+        tmp_path,
+        forcing_files=[str(later), str(earlier)],
+    )
+    workflow.run()
+
+    resulting_time = pd.DatetimeIndex(workflow.forcing.indexes["time"])
+    assert resulting_time.is_monotonic_increasing
+    assert list(resulting_time) == list(time)
+
+    save_path = tmp_path / "sorted_instance"
+    workflow.save(save_path)
+    with xr.open_dataset(save_path / "input" / "TEST_input.nc") as ds:
+        assert ds.indexes["time"].is_monotonic_increasing
+        assert len(ds.indexes["time"]) == len(time)
+
+
+def test_forcing_duplicate_timestamps_raise(tmp_path):
+    time = pd.date_range("2000-01-01", "2000-01-12", freq="D")
+    first = _write_forcing_file(tmp_path / "dup_a.nc", time[:6])
+    second = _write_forcing_file(tmp_path / "dup_b.nc", time[5:])
+    workflow = _build_workflow(
+        tmp_path,
+        forcing_files=[str(first), str(second)],
+    )
+    with pytest.raises(ValueError, match="duplicate timestamps") as exc_info:
+        workflow.run()
+    assert "2000-01-06" in str(exc_info.value)
+
+
+def test_forcing_missing_day_raises(tmp_path):
+    time = pd.date_range("2000-01-01", "2000-01-12", freq="D")
+    gap_file = _write_forcing_file(tmp_path / "gap.nc", time.delete(4))
+    workflow = _build_workflow(tmp_path, forcing_files=str(gap_file))
+    with pytest.raises(ValueError, match="missing day") as exc_info:
+        workflow.run()
+    assert "2000-01-05" in str(exc_info.value)
+
+
+def test_forcing_must_cover_simulation_period(tmp_path):
+    workflow = _build_workflow(
+        tmp_path,
+        settings={"start_date": "2000-01-01", "end_date": "2000-01-20"},
+    )
+    with pytest.raises(
+        ValueError, match="does not cover the simulation period"
+    ) as exc_info:
+        workflow.run()
+    assert "2000-01-13" in str(exc_info.value)
 
 
 def test_forcing_aliases_and_elevation_bands_csv(tmp_path):

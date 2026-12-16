@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Forcing time-axis validation: timestamps are sorted ascending, and duplicate
+  timestamps, missing days, or uncovered simulation-period days raise errors.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
