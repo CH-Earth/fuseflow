@@ -7,20 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
-- Initial project structure
-- Basic package configuration
-- Development tools setup
+- FUSE2-compatible TOML control file generation (`<name>_<model>.toml`).
+- FUSE2 HRU/point-list hydromet input layout with `time_bnds`, `cell_area_in_basin`,
+  and rank-2 `q_obs` (`time`, `nobs`).
+- FUSE2 rank-2 elevation-band output layout (`elevation_band`, `hru`).
+- FUSE2-compatible default settings: `REFSINT_0` constraint parameter and
+  `no_intrcep INTRC` decision in all 78 decision files.
+- Configurable output variables, calibration settings, and SCE parameters.
+- Test suite covering schema, defaults, and optional FUSE2 integration run.
 
 ### Changed
-
-### Deprecated
-
-### Removed
+- Migrated generated inputs, settings, and control files from FUSE1 to FUSE2 format.
+- Removed obsolete `input_info.txt` default setting and FUSE1 control template.
+- Forcing variable/unit keys now accept both `precip`/`temp` and
+  `precipitation`/`temperature`.
+- Fixed total catchment area calculation to sum across all HRUs.
+- Fixed elevation band CSV parsing and per-HRU PET calculation.
+- Added missing `jinja2` runtime dependency.
 
 ### Fixed
-
-### Security
+- Fixed streamflow alignment to the forcing time axis.
 
 ## [0.1.0] - 2025-07-16
 

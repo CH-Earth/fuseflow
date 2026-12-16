@@ -1,15 +1,15 @@
 # FuseFlow
 
-A Python package for building FUSE hydrological models.
+A Python package for building FUSE2 hydrological model instances.
+
+FuseFlow generates FUSE2-compatible inputs and settings:
+
+- HRU/point-list NetCDF hydromet input (`time`, `hru`, `nobs`, `nbnds` dimensions)
+- NetCDF elevation bands in FUSE2 rank-2 (`elevation_band`, `hru`) layout
+- FUSE2 TOML control files (`<name>_<model>.toml`)
+- FUSE2-compatible default constraints and 78 decision files (including `INTRC`)
 
 ## Installation
-
-### From PyPI (when published)
-```bash
-pip install fuseflow
-```
-
-After installation, the `fuseflow` command-line tool will be available in your environment.
 
 ### From Source
 ```bash
@@ -46,9 +46,13 @@ workflow = FUSEWorkflow(
 result = workflow.run()
 print(result)
 
-# Save the results
+# Save the FUSE2 model instance
 workflow.save("/path/to/output/")
 ```
+
+The forcing variable/unit keys accept either `precip`/`temp` or
+`precipitation`/`temperature`. Model numbers default to all 78 FUSE
+configurations; pass e.g. `model_number=[10]` to generate a single TOML file.
 
 ### Command Line Interface
 
@@ -70,15 +74,40 @@ fuseflow --version
 
 See [CLI_USAGE.md](CLI_USAGE.md) for detailed CLI documentation and examples.
 
-## Features
+## Running the generated instance with FUSE2
 
-- Feature 1: Description
-- Feature 2: Description
-- Feature 3: Description
+FuseFlow writes one TOML control file per model at the output root:
+
+```text
+<output-path>/
+├── settings/
+│   ├── fuse_zConstraints_snow.txt
+│   ├── fuse_zNumerix.txt
+│   ├── fuse_zDecisions/
+│   └── readme.md
+├── input/
+│   ├── <name>_input.nc
+│   └── <name>_elev_bands.nc
+├── output/
+└── <name>_<model>.toml
+```
+
+Run FUSE2 with:
+
+```bash
+/path/to/fuse/bin/fuse.exe \
+    -d <name> \
+    -c <output-path>/<name>_<model>.toml \
+    -m def
+```
+
+FUSE2 writes output to `<output-path>/output/`. The `[filepaths]` entries in
+the generated TOML are absolute paths ending with `/`, as required by FUSE2.
 
 ## Documentation
 
-Full documentation is available at [link-to-docs].
+FUSE2 documentation is available at:
+https://ch-earth-fuse.readthedocs.io/en/latest/
 
 ## Development
 
@@ -108,10 +137,11 @@ pytest
 
 # Run tests with coverage
 pytest --cov=fuseflow --cov-report=html
-
-# Run specific test file
-pytest tests/test_core.py
 ```
+
+Tests that invoke the FUSE2 executable are skipped unless the binary is
+available at `~/github-repos/fuse/bin/fuse.exe` or specified via the
+`FUSE_EXE` environment variable.
 
 ### Code Quality
 
@@ -140,9 +170,8 @@ python -m build
 3. Make your changes
 4. Add tests for your changes
 5. Ensure all tests pass and code is properly formatted
-6. Commit your changes (`git commit -m 'Add amazing feature'`)
-7. Push to the branch (`git push origin feature/amazing-feature`)
-8. Open a Pull Request
+6. Commit your changes and push to the branch
+7. Open a Pull Request
 
 ## License
 

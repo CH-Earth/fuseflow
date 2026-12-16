@@ -1,6 +1,7 @@
 # FuseFlow CLI Usage
 
-The FuseFlow package includes a command-line interface (CLI) that allows you to run workflows from JSON configuration files.
+The FuseFlow package includes a command-line interface (CLI) that allows you to
+run workflows from JSON configuration files and generate FUSE2 model instances.
 
 ## Installation
 
@@ -38,7 +39,7 @@ The configuration file should be a JSON file with the following structure:
     "temp": "degC"
   },
   "pet_method": "hamon",
-  "model_number": [7, 37],
+  "model_number": [10],
   "forcing_time_zone": "UTC",
   "model_time_zone": "America/Edmonton",
   "streamflow": "/path/to/streamflow.nc",
@@ -51,24 +52,35 @@ The configuration file should be a JSON file with the following structure:
 }
 ```
 
+Forcing keys accept both aliases: `precip`/`precipitation` and `temp`/`temperature`.
+
 ### Required Fields
 
-- `cat`: Path to catchment GeoJSON file or GeoDataFrame
+- `cat`: Path to catchment GeoJSON/Shapefile or GeoDataFrame
+- `forcing_vars`: Mapping with precipitation and temperature source variable names
+- `forcing_files`: Path to forcing files directory or list of file paths
 - `settings.start_date`: Start date for the simulation
 - `settings.end_date`: End date for the simulation
 
 ### Optional Fields
 
-- `name`: Name of the workflow (default: "fuse_models")
-- `forcing_vars`: Dictionary mapping variable names to forcing file variables
-- `forcing_files`: Path to forcing files directory or list of file paths
-- `forcing_units`: Dictionary of units for forcing variables
+- `name`: Name of the workflow/domain (default: "fuse_models")
+- `forcing_units`: Dictionary of units for forcing variables (defaults to
+  `millimeter / day` for precipitation and `celsius` for temperature)
 - `pet_method`: Method for PET calculation (default: "hamon")
-- `model_number`: Model number(s) to use (default: [7, 37])
+- `model_number`: Model number(s) to use (default: all 78 FUSE model structures)
 - `forcing_time_zone`: Time zone for forcing data (default: "UTC")
 - `model_time_zone`: Time zone for model (auto-detected if not provided)
 - `streamflow`: Path to streamflow observation file
-- `elev_bands`: Path to elevation bands file
+- `elev_bands`: Path to elevation bands CSV file (optional; defaults to 1000 m)
+- `settings.start_evaluation` / `settings.end_evaluation`: Evaluation period
+  (default to the simulation period if omitted)
+- `settings.output_variables`: List of FUSE2 output variables (default:
+  `["q_instnt", "q_routed", "q_obs"]`)
+- `settings.calibration`: Optional dictionary with `metric` (default `"KGE"`)
+  and `transfo` (default `"1"`)
+- `settings.sce`: Optional dictionary with `maxn` (default 20), `kstop`
+  (default 3), and `pcento` (default 0.001)
 
 ## Examples
 
@@ -94,15 +106,30 @@ fuseflow --version
 
 ## Output Structure
 
-The CLI will create the following directory structure in the output path:
+The CLI creates a FUSE2 model instance in the output path:
 
-```
+```text
 output_path/
-├── settings/          # Model configuration files
-├── input/            # Input data files (NetCDF format)
-├── output/           # Output directory for model results
-├── file_manager_108.txt    # Model configuration for model 108
-└── file_manager_2.txt   # Model configuration for model 2
+├── settings/
+│   ├── fuse_zConstraints_snow.txt
+│   ├── fuse_zNumerix.txt
+│   ├── fuse_zDecisions/
+│   └── readme.md
+├── input/
+│   ├── <name>_input.nc
+│   └── <name>_elev_bands.nc
+├── output/
+└── <name>_<model>.toml
+```
+
+The generated TOML control files contain absolute paths with trailing `/`
+required by FUSE2. Run the model with:
+
+```bash
+/path/to/fuse/bin/fuse.exe \
+    -d <name> \
+    -c <output_path>/<name>_<model>.toml \
+    -m def
 ```
 
 ## Error Handling
