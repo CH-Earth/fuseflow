@@ -42,10 +42,17 @@ following attributes:
 
 ``forcing_time_zone`` / ``model_time_zone``
    Time zones used to normalize forcing timestamps and model-local time.
+   Forcing timestamps are converted to ``model_time_zone`` before daily
+   resampling; streamflow is expected to already be in ``model_time_zone``.
 
 ``streamflow``
-   Observed streamflow as an :class:`xarray.DataArray`, or ``None`` when a
-   placeholder streamflow series is used.
+   Observed streamflow as an :class:`xarray.DataArray` or NetCDF path, or
+   ``None`` when a placeholder streamflow series is used. Streamflow must be
+   in ``model_time_zone``; no timezone conversion is applied. Timezone-aware
+   data has its timezone stripped to local wall-clock time, and observations
+   are reindexed onto the daily model-local forcing time axis (missing dates
+   are filled with zero). Values are assumed to be in m³/s and converted to
+   mm/day.
 
 ``settings``
    Workflow settings dictionary. ``start_date`` and ``end_date`` are
