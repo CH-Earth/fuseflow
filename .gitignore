@@ -208,3 +208,6 @@ __marimo__/
 
 # Mac Stuff
 .DS_Store
+
+# Local tests (not tracked)
+tests/
