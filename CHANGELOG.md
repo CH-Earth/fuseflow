@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Forcing time-axis validation: timestamps are sorted ascending, and duplicate
   timestamps, missing days, or uncovered simulation-period days raise errors.
 
+### Changed
+- Forcing variable/unit keys are now strictly `precipitation` and
+  `temperature`; aliases `precip`, `temp`, `pr`, and `tas` are rejected with a
+  clear error. Keys are case-sensitive.
+- `forcing_units` is now a mandatory keyword-only argument requiring units for
+  both input forcing variables; missing or invalid units raise clear errors
+  instead of falling back to package defaults.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

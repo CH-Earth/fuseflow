@@ -54,9 +54,9 @@ def _build_workflow(tmp_path, **overrides):
     kwargs = dict(
         name="TEST",
         cat=cat,
-        forcing_vars={"precip": "precip", "temp": "temp"},
+        forcing_vars={"precipitation": "precip", "temperature": "temp"},
         forcing_files=str(forcing_file),
-        forcing_units={"precip": "mm/day", "temp": "degC"},
+        forcing_units={"precipitation": "mm/day", "temperature": "degC"},
         streamflow=streamflow,
         model_number=[10],
         forcing_time_zone="UTC",
@@ -161,11 +161,16 @@ def test_save_generates_fuse2_instance(tmp_path):
         assert raw.sizes["nobs"] == 1
         assert raw.sizes["nbnds"] == 2
         assert list(raw["hru"].values) == [101, 102]
+        expected_units = {
+            "pr": "millimeter / day",
+            "temp": "degree_Celsius",
+            "pet": "millimeter / day",
+        }
         for var in ("pr", "temp", "pet"):
             assert raw[var].dims == ("time", "hru")
-            assert "units" in raw[var].attrs
+            assert raw[var].attrs["units"] == expected_units[var]
         assert raw["q_obs"].dims == ("time", "nobs")
-        assert "units" in raw["q_obs"].attrs
+        assert raw["q_obs"].attrs["units"] == "millimeter / day"
         for coord in ("latitude", "longitude", "cell_area_in_basin"):
             assert raw[coord].dims == ("hru",)
         assert np.all(np.asarray(raw["cell_area_in_basin"].values) > 0)
@@ -252,7 +257,7 @@ def test_forcing_must_cover_simulation_period(tmp_path):
     assert "2000-01-13" in str(exc_info.value)
 
 
-def test_forcing_aliases_and_elevation_bands_csv(tmp_path):
+def test_forcing_standard_keys_and_elevation_bands_csv(tmp_path):
     elev_csv = tmp_path / "elev_bands.csv"
     pd.DataFrame({"elev": [1500.0]}).to_csv(elev_csv)
     workflow = _build_workflow(
@@ -263,7 +268,7 @@ def test_forcing_aliases_and_elevation_bands_csv(tmp_path):
         streamflow=None,
     )
     workflow.run()
-    save_path = tmp_path / "instance_alias"
+    save_path = tmp_path / "instance_standard"
     workflow.save(save_path)
 
     with xr.open_dataset(save_path / "input" / "TEST_input.nc") as ds:
@@ -271,6 +276,75 @@ def test_forcing_aliases_and_elevation_bands_csv(tmp_path):
         assert ds["q_obs"].dims == ("time", "nobs")
     with xr.open_dataset(save_path / "input" / "TEST_elev_bands.nc") as elev:
         assert np.allclose(elev["mean_elev"].values, 1500.0)
+
+
+@pytest.mark.parametrize("bad_key", ["precip", "temp", "pr", "tas", "Precipitation"])
+def test_forcing_aliases_are_rejected(tmp_path, bad_key):
+    with pytest.raises(ValueError, match="Unsupported forcing key") as exc_info:
+        _build_workflow(
+            tmp_path,
+            forcing_vars={bad_key: "precip", "temperature": "temp"},
+        )
+    message = str(exc_info.value)
+    assert "'precipitation'" in message
+    assert "'temperature'" in message
+
+
+def test_forcing_units_aliases_are_rejected(tmp_path):
+    with pytest.raises(ValueError, match="Unsupported forcing key") as exc_info:
+        _build_workflow(
+            tmp_path,
+            forcing_units={"precip": "mm/day", "temp": "degC"},
+        )
+    message = str(exc_info.value)
+    assert "'precipitation'" in message
+    assert "'temperature'" in message
+
+
+def test_forcing_units_is_required():
+    with pytest.raises(TypeError, match="forcing_units"):
+        FUSEWorkflow()
+
+
+@pytest.mark.parametrize(
+    "partial_units, missing_key",
+    [
+        ({"precipitation": "mm/day"}, "temperature"),
+        ({"temperature": "degC"}, "precipitation"),
+    ],
+)
+def test_forcing_units_require_both_canonical_keys(
+    tmp_path, partial_units, missing_key
+):
+    with pytest.raises(
+        ValueError,
+        match="forcing_units must define both precipitation and temperature",
+    ) as exc_info:
+        _build_workflow(tmp_path, forcing_units=partial_units)
+    assert f"missing: {missing_key}" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "invalid_units",
+    [
+        {"precipitation": "not_a_unit", "temperature": "degC"},
+        {"precipitation": "degC", "temperature": "degC"},
+    ],
+)
+def test_forcing_units_must_be_valid_pint_units(tmp_path, invalid_units):
+    with pytest.raises(ValueError, match="Invalid unit"):
+        _build_workflow(tmp_path, forcing_units=invalid_units)
+
+
+def test_forcing_vars_require_both_canonical_keys(tmp_path):
+    with pytest.raises(
+        ValueError, match="must define both precipitation and temperature"
+    ) as exc_info:
+        _build_workflow(
+            tmp_path,
+            forcing_vars={"precipitation": "precip"},
+        )
+    assert "missing: temperature" in str(exc_info.value)
 
 
 def test_multiple_models_and_custom_output_variables(tmp_path):

@@ -36,9 +36,9 @@ from fuseflow import FUSEWorkflow
 workflow = FUSEWorkflow(
     name="my_workflow",
     cat="/path/to/catchment.geojson",
-    forcing_vars={"precip": "precipitation", "temp": "temperature"},
+    forcing_vars={"precipitation": "precipitation", "temperature": "temperature"},
     forcing_files="/path/to/forcing/files/",
-    forcing_units={"precip": "mm/day", "temp": "degC"},
+    forcing_units={"precipitation": "mm/day", "temperature": "degC"},
     settings={"start_date": "2000-01-01", "end_date": "2010-12-31"}
 )
 
@@ -50,9 +50,14 @@ print(result)
 workflow.save("/path/to/output/")
 ```
 
-The forcing variable/unit keys accept either `precip`/`temp` or
-`precipitation`/`temperature`. Model numbers default to all 78 FUSE
-configurations; pass e.g. `model_number=[10]` to generate a single TOML file.
+The only accepted forcing variable/unit keys are `precipitation` and
+`temperature` (case-sensitive). The values in `forcing_vars` are the source
+variable names in your forcing NetCDF files (for example,
+`{"precipitation": "pr", "temperature": "temp"}`). `forcing_units` is mandatory
+and must provide the units of the input forcing data for both keys (for
+example, `{"precipitation": "mm/day", "temperature": "degC"}`). Model numbers
+default to all 78 FUSE configurations; pass e.g. `model_number=[10]` to
+generate a single TOML file.
 
 ### Command Line Interface
 

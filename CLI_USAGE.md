@@ -30,13 +30,13 @@ The configuration file should be a JSON file with the following structure:
   "name": "example_workflow",
   "cat": "/path/to/catchment.geojson",
   "forcing_vars": {
-    "precip": "precipitation",
-    "temp": "temperature"
+    "precipitation": "precipitation",
+    "temperature": "temperature"
   },
   "forcing_files": "/path/to/forcing/files/",
   "forcing_units": {
-    "precip": "mm/day",
-    "temp": "degC"
+    "precipitation": "mm/day",
+    "temperature": "degC"
   },
   "pet_method": "hamon",
   "model_number": [10],
@@ -52,21 +52,24 @@ The configuration file should be a JSON file with the following structure:
 }
 ```
 
-Forcing keys accept both aliases: `precip`/`precipitation` and `temp`/`temperature`.
+The only accepted forcing keys are `precipitation` and `temperature`
+(case-sensitive). In `forcing_vars`, values are the source variable names in
+the forcing NetCDF files (for example,
+`{"precipitation": "pr", "temperature": "temp"}`). `forcing_units` is
+mandatory and must define units for both keys.
 
 ### Required Fields
 
 - `cat`: Path to catchment GeoJSON/Shapefile or GeoDataFrame
 - `forcing_vars`: Mapping with precipitation and temperature source variable names
 - `forcing_files`: Path to forcing files directory or list of file paths
+- `forcing_units`: Mapping with units for both precipitation and temperature
 - `settings.start_date`: Start date for the simulation
 - `settings.end_date`: End date for the simulation
 
 ### Optional Fields
 
 - `name`: Name of the workflow/domain (default: "fuse_models")
-- `forcing_units`: Dictionary of units for forcing variables (defaults to
-  `millimeter / day` for precipitation and `celsius` for temperature)
 - `pet_method`: Method for PET calculation (default: "hamon")
 - `model_number`: Model number(s) to use (default: all 78 FUSE model structures)
 - `forcing_time_zone`: Time zone for forcing data (default: "UTC")

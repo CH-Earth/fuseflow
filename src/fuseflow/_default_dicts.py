@@ -1,5 +1,12 @@
 """Default dictionaries for FuseFlow."""
 
+# Canonical, user-facing forcing keys accepted by FUSEWorkflow.
+default_forcing_keys = (
+    "precipitation",
+    "temperature",
+)
+
+# Canonical FUSE2 forcing units used as the internal conversion target.
 default_forcing_units = {
     "precipitation": "millimeter / day",
     "temperature": "celsius",

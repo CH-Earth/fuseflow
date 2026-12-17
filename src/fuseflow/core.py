@@ -1,6 +1,7 @@
 """Core functionality for FuseFlow package (FUSE2)."""
 # internal imports
 from ._default_dicts import (
+    default_forcing_keys,
     default_forcing_units,
     default_forcing_vars,
     default_models,
@@ -52,28 +53,52 @@ else:
 pkgdir = sys.modules['fuseflow'].__path__[0]
 setting_path = os.path.join(pkgdir, 'default_settings')
 
-_FORCING_KEY_ALIASES = {
-    'precip': 'precipitation',
-    'precipitation': 'precipitation',
-    'pr': 'precipitation',
-    'temp': 'temperature',
-    'temperature': 'temperature',
-    'tas': 'temperature',
-}
-
-
-def _normalize_forcing_keys(mapping: Dict[str, str]) -> Dict[str, str]:
-    """Normalize forcing variable/unit keys to canonical names."""
-    normalized = {}
+def _validate_forcing_keys(mapping: Dict[str, str]) -> Dict[str, str]:
+    """Validate that forcing variable/unit keys use canonical names."""
+    validated = {}
+    valid_keys = ", ".join(f"'{key}'" for key in default_forcing_keys)
     for key, value in (mapping or {}).items():
-        canonical = _FORCING_KEY_ALIASES.get(str(key).lower())
-        if canonical is None:
+        if key not in default_forcing_keys:
             raise ValueError(
-                f"Unsupported forcing key '{key}'. "
-                "Use 'precipitation'/'precip' and 'temperature'/'temp'."
+                f"Unsupported forcing key '{key}'. Use only: {valid_keys}."
             )
-        normalized[canonical] = value
-    return normalized
+        validated[key] = value
+    return validated
+
+
+def _validate_forcing_units(mapping: Dict[str, str]) -> Dict[str, str]:
+    """Validate that mandatory forcing units are provided and convertible."""
+    if not isinstance(mapping, dict):
+        raise TypeError(
+            "forcing_units must be a dictionary mapping 'precipitation' and "
+            "'temperature' to unit strings."
+        )
+    validated = _validate_forcing_keys(mapping)
+    missing_keys = [
+        key for key in default_forcing_keys
+        if key not in validated
+    ]
+    if missing_keys:
+        raise ValueError(
+            "forcing_units must define both precipitation and temperature "
+            f"(missing: {', '.join(missing_keys)})"
+        )
+
+    ureg = pint.UnitRegistry(force_ndarray_like=True)
+    for canonical, unit in validated.items():
+        if not isinstance(unit, str):
+            raise TypeError(
+                f"Unit for forcing variable '{canonical}' must be a string."
+            )
+        try:
+            ureg.Quantity(1.0, unit).to(default_forcing_units[canonical])
+        except (pint.UndefinedUnitError, pint.DimensionalityError, ValueError):
+            raise ValueError(
+                f"Invalid unit '{unit}' for forcing variable '{canonical}'. "
+                "Provide a valid pint unit compatible with "
+                f"'{default_forcing_units[canonical]}'."
+            )
+    return validated
 
 
 def _preview_values(values, limit: int = 10) -> str:
@@ -156,7 +181,6 @@ class FUSEWorkflow:
         cat: gpd.GeoDataFrame | PathLike = None, # type: ignore
         forcing_vars: Dict[str, str] = {},
         forcing_files: Sequence[PathLike] | PathLike = None, # type: ignore
-        forcing_units: Dict[str, str] = {},
         pet_method: str = "hamon",
         model_number: Sequence[int] | int = default_models, # HBV-96 and GR4J as default models
         forcing_time_zone: str = None,
@@ -164,6 +188,8 @@ class FUSEWorkflow:
         streamflow: xr.DataArray | PathLike = None, # type: ignore
         elev_bands: PathLike | str = None, # type: ignore
         settings: Dict = {},
+        *,
+        forcing_units: Dict[str, str],
     ) -> 'FUSEWorkflow':
         """
         Initialize the FUSE workflow with forcing variables, files, units, PET method, and model number.
@@ -172,15 +198,17 @@ class FUSEWorkflow:
         ----------
         forcing_vars : Dict[str, str], optional
             Dictionary mapping canonical forcing names to variable names in the
-            forcing files. Aliases `precip`/`precipitation` and
-            `temp`/`temperature` are accepted. Both precipitation and
-            temperature are mandatory.
+            forcing files. Valid keys are exactly `precipitation` and
+            `temperature` (case-sensitive); both are mandatory. Values are the
+            source variable names in the forcing files.
         forcing_files : Sequence[PathLike] | PathLike, optional
             Sequence of paths to forcing files or a single path, by default None
-        forcing_units : Dict[str, str], optional
-            Dictionary of units for the forcing variables, by default package
-            defaults. Keys may use the same aliases as `forcing_vars`; values
-            must be valid pint units.
+        forcing_units : Dict[str, str]
+            Mandatory dictionary of units for the input forcing variables,
+            keyed by exactly `precipitation` and `temperature` (case-sensitive);
+            both are required. Values must be valid pint units compatible with
+            the internal FUSE2 units (`millimeter / day` for precipitation and
+            `celsius` for temperature).
         pet_method : str, optional
             Method for calculating potential evapotranspiration, by default "hamon"
         model_number : Sequence[int] | int, optional
@@ -224,10 +252,10 @@ class FUSEWorkflow:
         else:
             raise TypeError("cat must be a GeoDataFrame or a PathLike object.")
         
-        # assign forcing variables (accept precip/temp and precipitation/temperature)
-        self.forcing_vars = _normalize_forcing_keys(forcing_vars)
+        # validate and assign forcing variables using canonical keys
+        self.forcing_vars = _validate_forcing_keys(forcing_vars)
         missing_forcing_vars = [
-            key for key in ('precipitation', 'temperature')
+            key for key in default_forcing_keys
             if key not in self.forcing_vars
         ]
         if missing_forcing_vars:
@@ -250,11 +278,8 @@ class FUSEWorkflow:
         # assigning a class attribute
         self.forcing_files = forcing_files
 
-        # assign forcing units, defaulting to package units when omitted
-        self.forcing_units = _normalize_forcing_keys(forcing_units)
-        for canonical in default_forcing_units:
-            if canonical not in self.forcing_units:
-                self.forcing_units[canonical] = default_forcing_units[canonical]
+        # validate mandatory forcing units using canonical keys
+        self.forcing_units = _validate_forcing_units(forcing_units)
 
         # assign pet method
         self.pet_method = pet_method
@@ -513,24 +538,19 @@ class FUSEWorkflow:
 
         data_vars = {}
 
-        forcing_units = {
-            'pr': 'millimeter / day',
-            'temp': 'degree_Celsius',
-            'pet': 'millimeter / day',
-        }
         for var in ('pr', 'temp', 'pet'):
             src = self.forcing[var].transpose('time', 'hru')
-            attrs = dict(src.attrs)
-            attrs['units'] = forcing_units[var]
-            data_vars[var] = (('time', 'hru'), src.values.astype(float), attrs)
+            data_vars[var] = (
+                ('time', 'hru'),
+                src.values.astype(float),
+                dict(src.attrs),
+            )
 
         q_obs = self.forcing['q_obs'].transpose('time', 'nobs')
-        q_attrs = dict(q_obs.attrs)
-        q_attrs['units'] = 'millimeter / day'
         data_vars['q_obs'] = (
             ('time', 'nobs'),
             q_obs.values.astype(float),
-            q_attrs,
+            dict(q_obs.attrs),
         )
 
         data_vars['time_bnds'] = (
@@ -672,9 +692,7 @@ class FUSEWorkflow:
         # assign pint units to the forcing variables
         renamed_forcing_units = {}
         for canonical, target in default_forcing_vars.items():
-            renamed_forcing_units[target] = self.forcing_units.get(
-                canonical, default_forcing_units[canonical]
-            )
+            renamed_forcing_units[target] = self.forcing_units[canonical]
         ds = ds.pint.quantify(units=renamed_forcing_units, unit_registry=_ureg)
 
         # convert the forcing units to the default forcing units
