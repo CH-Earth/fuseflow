@@ -30,5 +30,6 @@ We use Sphinx with reStructuredText format. Key files:
 
 - `source/conf.py`: Sphinx configuration
 - `source/index.rst`: Main documentation page
-- `source/api.rst`: API reference
+- `source/api.rst`: API reference (generated from docstrings with `autodoc`)
 - `source/examples.rst`: Usage examples
+- `source/cli.rst`: Command-line interface documentation

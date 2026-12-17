@@ -111,6 +111,15 @@ the generated TOML are absolute paths ending with `/`, as required by FUSE2.
 
 ## Documentation
 
+Package API documentation and usage guides are in the [`docs/`](docs/)
+directory and can be built with Sphinx:
+
+```bash
+pip install -e ".[docs]"
+cd docs
+make html
+```
+
 FUSE2 documentation is available at:
 https://ch-earth-fuse.readthedocs.io/en/latest/
 
