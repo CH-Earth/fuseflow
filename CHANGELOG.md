@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both input forcing variables; missing or invalid units raise clear errors
   instead of falling back to package defaults.
 
+### Fixed
+- Timezone conversion to the model time zone no longer triggers false
+  duplicate-timestamp errors during DST fall-back; local-day validation and
+  coverage checks now use timezone-aware timestamps.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

@@ -84,7 +84,10 @@ Optional fields
   configurations).
 - ``forcing_time_zone``: Forcing data time zone (default: ``"UTC"``).
 - ``model_time_zone``: Model time zone (auto-detected if omitted).
-- ``streamflow``: Path to streamflow observation file.
+- ``streamflow``: Path to streamflow observation file. Observations must be in
+  ``model_time_zone``; no timezone conversion is applied. They are reindexed
+  onto the daily model-local forcing time axis (missing dates are filled with
+  zero), and values are assumed to be in m³/s and converted to mm/day.
 - ``elev_bands``: Path to elevation bands CSV or a numeric elevation.
 - ``settings.start_evaluation`` / ``settings.end_evaluation``: Evaluation
   period (defaults to the simulation period).

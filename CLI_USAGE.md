@@ -74,7 +74,7 @@ mandatory and must define units for both keys.
 - `model_number`: Model number(s) to use (default: all 78 FUSE model structures)
 - `forcing_time_zone`: Time zone for forcing data (default: "UTC")
 - `model_time_zone`: Time zone for model (auto-detected if not provided)
-- `streamflow`: Path to streamflow observation file
+- `streamflow`: Path to streamflow observation file. Observations must be in the model time zone (`model_time_zone`); no timezone conversion is applied. They are reindexed onto the daily model-local forcing time axis (missing dates are filled with zero), and values are assumed to be in m³/s and converted to mm/day
 - `elev_bands`: Path to elevation bands CSV file (optional; defaults to 1000 m)
 - `settings.start_evaluation` / `settings.end_evaluation`: Evaluation period
   (default to the simulation period if omitted)

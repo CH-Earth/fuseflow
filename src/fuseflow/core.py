@@ -110,25 +110,20 @@ def _preview_values(values, limit: int = 10) -> str:
     return preview
 
 
-def _validate_forcing_time(
-    ds: xr.Dataset,
+def _validate_forcing_time_index(
+    time_index: pd.DatetimeIndex,
     start_date: str = None,
     end_date: str = None,
-) -> xr.Dataset:
-    """Sort the forcing time axis and validate it is unique, contiguous daily, and covers the run period."""
-    if ds.sizes.get('time', 0) == 0:
+) -> None:
+    """Validate a time index is unique, contiguous daily, and covers the run period."""
+    if len(time_index) == 0:
         raise ValueError("Forcing data has an empty time dimension.")
-    if not np.issubdtype(ds['time'].dtype, np.datetime64):
-        raise ValueError(
-            "Forcing time coordinate must be a standard datetime64 coordinate "
-            f"(found dtype {ds['time'].dtype})."
-        )
-
-    ds = ds.sortby('time')
-    time_index = pd.DatetimeIndex(ds.indexes['time'])
     if time_index.isna().any():
         raise ValueError("Forcing time coordinate contains NaT values.")
 
+    # Duplicate detection uses absolute timestamps. For timezone-aware indexes,
+    # repeated local wall-clock times during a DST fall-back are distinct
+    # timestamps with different UTC offsets and are not duplicates.
     if time_index.has_duplicates:
         duplicates = (
             time_index[time_index.duplicated(keep=False)]
@@ -141,7 +136,13 @@ def _validate_forcing_time(
             f"{_preview_values(rendered)}"
         )
 
-    days = pd.DatetimeIndex(time_index.normalize()).unique().sort_values()
+    # Missing-day and coverage checks operate on local calendar dates.
+    wall_time = (
+        time_index.tz_localize(None)
+        if time_index.tz is not None
+        else time_index
+    )
+    days = pd.DatetimeIndex(wall_time.normalize()).unique().sort_values()
     expected_days = pd.date_range(start=days.min(), end=days.max(), freq='D')
     missing_days = expected_days.difference(days)
     if len(missing_days) > 0:
@@ -169,6 +170,28 @@ def _validate_forcing_time(
                 f"{_preview_values(rendered)}"
             )
 
+
+def _validate_forcing_time(
+    ds: xr.Dataset,
+    start_date: str = None,
+    end_date: str = None,
+) -> xr.Dataset:
+    """Sort the forcing time axis and validate it is unique, contiguous daily, and covers the run period."""
+    if ds.sizes.get('time', 0) == 0:
+        raise ValueError("Forcing data has an empty time dimension.")
+    if not np.issubdtype(ds['time'].dtype, np.datetime64):
+        raise ValueError(
+            "Forcing time coordinate must be a standard datetime64 coordinate "
+            f"(found dtype {ds['time'].dtype})."
+        )
+
+    ds = ds.sortby('time')
+    time_index = pd.DatetimeIndex(ds.indexes['time'])
+    _validate_forcing_time_index(
+        time_index,
+        start_date=start_date,
+        end_date=end_date,
+    )
     return ds
 
 
@@ -223,9 +246,14 @@ class FUSEWorkflow:
             Catchment data as a GeoDataFrame or a path to a GeoJSON file, by default None.
             If None, it raises a ValueError.
         streamflow : xr.DataArray | PathLike, optional
-            Streamflow data as a xarray.DataArray, by default None. For now, only the
-            NetCDF format in form of a xarray.DataArray is supported. The observation
-            must be in the 'q_obs' variable of the NetCDF file.
+            Streamflow data as an xarray.DataArray or path to a NetCDF file
+            containing a 'q_obs' variable, by default None. Streamflow
+            timestamps must be in the model time zone (`model_time_zone`); no
+            timezone conversion is applied. Timezone-aware timestamps are
+            stripped to their local wall-clock time, and observations are
+            reindexed onto the daily model-local forcing timeline (missing
+            dates are filled with zero). Values are assumed to be in m ** 3 / s
+            and converted to mm/day using catchment area.
 
         Raises
         ------
@@ -657,24 +685,35 @@ class FUSEWorkflow:
         datasets = [xr.open_dataset(p) for p in forcing_files]
         ds = xr.concat(datasets, 'time')
 
-        # normalize the time coordinate to naive model-local time
+        # normalize the time coordinate to model-local time
         if not isinstance(ds.indexes['time'], pd.DatetimeIndex):
             raise ValueError(
                 "Forcing files must use a standard datetime64 time coordinate "
                 "(cftime calendars are not supported)."
             )
+        if ds.sizes.get('time', 0) == 0:
+            raise ValueError("Forcing data has an empty time dimension.")
+        if not np.issubdtype(ds['time'].dtype, np.datetime64):
+            raise ValueError(
+                "Forcing time coordinate must be a standard datetime64 coordinate "
+                f"(found dtype {ds['time'].dtype})."
+            )
+        ds = ds.sortby('time')
+
         time_index = pd.DatetimeIndex(ds.indexes['time'])
         if time_index.tz is None:
             time_index = time_index.tz_localize(self.forcing_time_zone)
-        time_index = time_index.tz_convert(self.model_time_zone).tz_localize(None)
-        ds = ds.assign_coords({'time': time_index})
+        time_index = time_index.tz_convert(self.model_time_zone)
 
-        # sort and validate ordering, duplicates, gaps, and simulation coverage
-        ds = _validate_forcing_time(
-            ds,
+        # validate ordering, duplicates, gaps, and local-day simulation coverage
+        _validate_forcing_time_index(
+            time_index,
             start_date=self.settings['start_date'],
             end_date=self.settings['end_date'],
         )
+
+        # use naive model-local wall-clock time for daily resampling and output
+        ds = ds.assign_coords({'time': time_index.tz_localize(None)})
 
         # rename the forcing variables to the canonical target names (pr, temp)
         rename_vars_dict = {}
@@ -831,7 +870,13 @@ class FUSEWorkflow:
         return
 
     def init_streamflow(self):
-        """Initialize streamflow observations in FUSE2 (time, nobs) layout."""
+        """Initialize streamflow observations in FUSE2 (time, nobs) layout.
+
+        Streamflow is assumed to be in the model time zone; no timezone
+        conversion is performed. Timezone-aware input has its timezone stripped
+        to local wall-clock time before matching against the model-local
+        forcing time axis.
+        """
         time_index = pd.DatetimeIndex(self.forcing.indexes['time'])
 
         if self.streamflow is None:

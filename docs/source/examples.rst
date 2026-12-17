@@ -74,7 +74,14 @@ Streamflow and elevation bands
 
 - ``streamflow`` can be an ``xarray.DataArray`` along ``time`` or a NetCDF
   path containing a ``q_obs`` variable. If omitted, a placeholder series of
-  ones is used. Streamflow in m³/s is converted to mm/day using catchment area.
+  ones is used.
+- Streamflow must be in the model time zone (``model_time_zone``). No timezone
+  conversion is applied: timezone-aware timestamps are stripped to their local
+  wall-clock time, and observations are reindexed directly onto the daily
+  model-local forcing time axis. Timestamps must align with the forcing daily
+  dates; missing dates are filled with zero.
+- Streamflow values are assumed to be in m³/s and are converted to mm/day
+  using catchment area.
 - ``elev_bands`` can be a CSV path, a numeric elevation in meters, or omitted
   to use the default 1000 m single elevation band.
 
