@@ -2,6 +2,12 @@
 
 This directory contains the documentation for the FuseFlow package.
 
+Documentation is published on Read the Docs at
+[fuseflow.readthedocs.io](https://fuseflow.readthedocs.io/). The
+`.readthedocs.yaml` configuration at the repository root installs the package
+with the `docs` extra and builds the Sphinx documentation from
+`docs/source/conf.py`.
+
 ## Building Documentation
 
 To build the documentation locally:
